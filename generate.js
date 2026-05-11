@@ -16,64 +16,87 @@ export default async function handler(req, res) {
 
 Chord yang tersedia: ${availableChords}
 
-PENTING: Balas HANYA dengan JSON valid saja. Jangan tambahkan teks apapun sebelum atau sesudah JSON. Jangan gunakan backtick atau markdown.
+Balas HANYA dengan JSON valid. Tidak boleh ada teks lain selain JSON.
 
-Format JSON yang harus dikembalikan:
 {
-  "title": "judul tutorial menarik",
+  "title": "judul tutorial",
   "level": "Pemula",
   "duration": "10-15 menit",
   "steps": [
     {
-      "title": "judul step singkat",
+      "title": "judul step",
       "chord": "nama chord dari daftar atau null",
-      "description": "penjelasan 2-3 kalimat dalam Bahasa Indonesia",
-      "tips": "tips singkat praktis",
+      "description": "penjelasan 2-3 kalimat",
+      "tips": "tips singkat",
       "fingers": ["Jari 1: string ke-2 fret ke-1"]
     }
   ]
-}
+}`;
 
-Buat 4-5 steps. Gunakan chord PERSIS dari daftar yang tersedia.`;
+  // Coba beberapa model secara berurutan
+  const models = [
+    "gemini-2.0-flash",
+    "gemini-1.5-flash",
+    "gemini-1.5-flash-latest",
+    "gemini-pro",
+  ];
 
-  try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`;
+  let lastError = "";
 
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.5,
-          maxOutputTokens: 1200,
-          responseMimeType: "application/json",
-        },
-      }),
-    });
+  for (const model of models) {
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
 
-    const data = await response.json();
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.5,
+            maxOutputTokens: 1200,
+          },
+        }),
+      });
 
-    if (!response.ok) {
-      const errMsg = data.error?.message || JSON.stringify(data);
-      return res.status(response.status).json({ error: errMsg });
+      // Cek apakah response HTML (error page)
+      const contentType = response.headers.get("content-type") || "";
+      if (contentType.includes("text/html")) {
+        lastError = `Model ${model}: returned HTML (not available)`;
+        continue;
+      }
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        lastError = `Model ${model}: ${data.error?.message || JSON.stringify(data.error)}`;
+        continue;
+      }
+
+      let text = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      if (!text) {
+        lastError = `Model ${model}: empty response`;
+        continue;
+      }
+
+      // Bersihkan response
+      text = text.trim();
+      text = text.replace(/^```json\s*/i, "").replace(/\s*```$/i, "");
+      text = text.replace(/^```\s*/i, "").replace(/\s*```$/i, "");
+      const jsonMatch = text.match(/\{[\s\S]*\}/);
+      if (jsonMatch) text = jsonMatch[0];
+
+      const parsed = JSON.parse(text);
+      // Tambahkan info model yang berhasil
+      parsed._model = model;
+      return res.status(200).json(parsed);
+
+    } catch (err) {
+      lastError = `Model ${model}: ${err.message}`;
+      continue;
     }
-
-    let text = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
-
-    // Bersihkan semua kemungkinan wrapper
-    text = text.trim();
-    text = text.replace(/^```json\s*/i, "").replace(/\s*```$/, "");
-    text = text.replace(/^```\s*/i, "").replace(/\s*```$/, "");
-
-    // Ambil JSON dari dalam teks jika ada teks lain
-    const jsonMatch = text.match(/\{[\s\S]*\}/);
-    if (jsonMatch) text = jsonMatch[0];
-
-    const parsed = JSON.parse(text);
-    return res.status(200).json(parsed);
-
-  } catch (err) {
-    return res.status(500).json({ error: "Parse error: " + err.message });
   }
+
+  // Semua model gagal
+  return res.status(500).json({ error: "Semua model gagal. Error terakhir: " + lastError });
 }
