@@ -9,52 +9,71 @@ export default async function handler(req, res) {
   const { topic, availableChords } = req.body;
   if (!topic) return res.status(400).json({ error: "Topic required" });
 
-  const apiKey = process.env.ANTHROPIC_API_KEY;
+  const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return res.status(500).json({ error: "API key not configured" });
 
   const prompt = `Kamu adalah instruktur gitar profesional. Buat tutorial gitar dalam Bahasa Indonesia untuk: "${topic}".
 
 Chord yang tersedia: ${availableChords}
 
-Balas HANYA dengan JSON valid (tanpa backtick, tanpa teks lain):
+PENTING: Balas HANYA dengan JSON valid saja. Jangan tambahkan teks apapun sebelum atau sesudah JSON. Jangan gunakan backtick atau markdown.
+
+Format JSON yang harus dikembalikan:
 {
   "title": "judul tutorial menarik",
-  "level": "Pemula / Menengah / Lanjut",
-  "duration": "estimasi waktu",
+  "level": "Pemula",
+  "duration": "10-15 menit",
   "steps": [
     {
       "title": "judul step singkat",
-      "chord": "nama chord PERSIS dari daftar atau null",
-      "description": "penjelasan 2-3 kalimat memotivasi dalam Bahasa Indonesia",
+      "chord": "nama chord dari daftar atau null",
+      "description": "penjelasan 2-3 kalimat dalam Bahasa Indonesia",
       "tips": "tips singkat praktis",
-      "fingers": ["Jari 1: string ke-X fret ke-Y"]
+      "fingers": ["Jari 1: string ke-2 fret ke-1"]
     }
   ]
 }
-Buat 4-6 steps. Bahasa Indonesia hangat dan memotivasi.`;
+
+Buat 4-5 steps. Gunakan chord PERSIS dari daftar yang tersedia.`;
 
   try {
-    const response = await fetch("https://api.anthropic.com/v1/messages", {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`;
+
+    const response = await fetch(url, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-api-key": apiKey,
-        "anthropic-version": "2023-06-01",
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: "claude-sonnet-4-20250514",
-        max_tokens: 1000,
-        messages: [{ role: "user", content: prompt }],
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0.5,
+          maxOutputTokens: 1200,
+          responseMimeType: "application/json",
+        },
       }),
     });
 
     const data = await response.json();
-    if (!response.ok) return res.status(response.status).json({ error: data.error?.message || "API error" });
 
-    const text = data.content?.map(c => c.text || "").join("") || "";
-    const clean = text.replace(/```json|```/g, "").trim();
-    return res.status(200).json(JSON.parse(clean));
+    if (!response.ok) {
+      const errMsg = data.error?.message || JSON.stringify(data);
+      return res.status(response.status).json({ error: errMsg });
+    }
+
+    let text = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
+
+    // Bersihkan semua kemungkinan wrapper
+    text = text.trim();
+    text = text.replace(/^```json\s*/i, "").replace(/\s*```$/, "");
+    text = text.replace(/^```\s*/i, "").replace(/\s*```$/, "");
+
+    // Ambil JSON dari dalam teks jika ada teks lain
+    const jsonMatch = text.match(/\{[\s\S]*\}/);
+    if (jsonMatch) text = jsonMatch[0];
+
+    const parsed = JSON.parse(text);
+    return res.status(200).json(parsed);
+
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: "Parse error: " + err.message });
   }
 }
